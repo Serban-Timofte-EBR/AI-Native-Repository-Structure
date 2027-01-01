@@ -24,7 +24,10 @@ test('creates, completes and lists a task', async () => {
   const task = taskSchema.parse(created.body);
   expect(task).toMatchObject({ title: 'Write docs', done: false });
 
-  await request(app.getHttpServer()).patch(`/api/tasks/${task.id}`).send({ done: true }).expect(200);
+  await request(app.getHttpServer())
+    .patch(`/api/tasks/${task.id}`)
+    .send({ done: true })
+    .expect(200);
 
   await request(app.getHttpServer())
     .get('/api/tasks')

@@ -38,7 +38,15 @@ const webPort = await freePort();
 const web = `http://127.0.0.1:${webPort}`;
 const backend = start(['dist/main.js'], 'backend', { PORT: String(apiPort) });
 const frontend = start(
-  [viteBin.pathname.replace(/^\/(?=[A-Za-z]:)/, ''), 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
+  [
+    viteBin.pathname.replace(/^\/(?=[A-Za-z]:)/, ''),
+    'preview',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(webPort),
+    '--strictPort',
+  ],
   'frontend',
   { API_URL: `http://127.0.0.1:${apiPort}` },
 );

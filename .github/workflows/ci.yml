@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, serban-timofte-ebr-ai-native-web-app-template]
 
 permissions:
   contents: read

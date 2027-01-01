@@ -1,3 +1,5 @@
 dist
 coverage
 package-lock.json
+# Aligned tables cost tokens in files agents load every session.
+*.md

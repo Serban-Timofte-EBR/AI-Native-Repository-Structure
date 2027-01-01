@@ -29,7 +29,10 @@ test('adds a task and shows it in the list', async () => {
 });
 
 test('shows an error when tasks cannot be loaded', async () => {
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 500 })));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 500 })),
+  );
   renderWithClient(<TasksPage />);
 
   expect(await screen.findByRole('alert')).toHaveTextContent('Request failed with status 500');

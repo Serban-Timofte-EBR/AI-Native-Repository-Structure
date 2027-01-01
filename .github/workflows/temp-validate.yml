@@ -1,4 +1,4 @@
-# Temporary: generates the lockfile and reports check results. Removed before the branch is final.
+# Temporary: one-off validation. Removed before the branch is final.
 name: Temp validate
 
 on:
@@ -8,7 +8,22 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm run verify
+
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -17,23 +32,103 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - run: npm install --package-lock-only --ignore-scripts
       - run: npm ci
-      - name: fix
+      - name: fix leaves the tree clean
         if: ${{ !cancelled() }}
-        run: npm run fix
-      - name: verify
+        run: npm run fix && git status --short && git diff --exit-code
+      - name: documented commands
         if: ${{ !cancelled() }}
-        run: npm run verify
-      - name: collect
-        if: always()
         run: |
-          mkdir -p "$RUNNER_TEMP/out"
-          cp package-lock.json "$RUNNER_TEMP/out/" || true
-          git diff -- . ':!package-lock.json' > "$RUNNER_TEMP/out/fix.patch"
+          set -ex
+          for w in shared backend frontend; do npm run verify -- $w; done
+          npm test -w backend -- tasks
+          npm test -w frontend -- -t "adds a task"
+          npm run readiness
+          npm run readiness -- .
+          npm run build -w backend
+          npm run build -w frontend
+          npm run smoke
+      - name: checks catch breakage
+        if: ${{ !cancelled() }}
+        run: |
+          bad=0
+          expect_fail() { # label, pattern, command
+            out=$(bash -c "$3" 2>&1); code=$?
+            if [ $code -ne 0 ] && grep -qE "$2" <<<"$out"; then echo "CAUGHT $1"; else echo "MISSED $1 (exit $code)"; echo "$out" | tail -40; bad=1; fi
+            git checkout -q . && git clean -fdq
+          }
+          sed -i "s/expect(404)/expect(200)/" backend/src/tasks/tasks.test.ts
+          expect_fail "failing backend test named" "returns 404 when updating" "npm run verify -- backend"
+          sed -i "s/No tasks yet/Nothing/" frontend/src/features/tasks/TasksPage.tsx
+          expect_fail "failing frontend test named" "adds a task and shows" "npm run verify -- frontend"
+          echo "import '../../backend/src/app.module.js';" >> frontend/src/theme.ts
+          expect_fail "frontend imports backend" "Only backend/ may use server code" "npx eslint frontend/src/theme.ts"
+          echo "import 'react';" >> backend/src/app.module.ts
+          expect_fail "backend imports react" "Only frontend/ may use UI code" "npx eslint backend/src/app.module.ts"
+          echo "import '@nestjs/common';" >> shared/src/tasks.ts
+          expect_fail "shared imports nest" "Only backend/ may use server code" "npx eslint shared/src/tasks.ts"
+          mkdir -p frontend/src/features/other; echo "import '../tasks/TasksPage';" > frontend/src/features/other/x.ts
+          expect_fail "feature imports feature" "Features must not import each other" "npx eslint frontend/src/features/other/x.ts"
+          sed -i "s/done:/finished:/" shared/src/tasks.ts
+          expect_fail "schema rename breaks backend" "error TS" "npm run typecheck -w backend"
+          sed -i "s/done:/finished:/" shared/src/tasks.ts
+          expect_fail "schema rename breaks frontend" "error TS" "npm run typecheck -w frontend"
+          echo "export const unusedThing = 1;" >> frontend/src/theme.ts
+          expect_fail "unused export" "unusedThing" "npx knip"
+          echo 'See `docs/nope.md` and `npm run nope`.' >> AGENTS.md
+          expect_fail "broken doc path" "nope" "npm run readiness"
+          sed -i "s#@Controller('api/tasks')#@Controller('api/other')#" backend/src/tasks/tasks.controller.ts
+          expect_fail "smoke catches a broken API" "did not become ready" "npm run build -w backend && npm run build -w frontend && npm run smoke"
+          exit $bad
+      - name: dev servers, live reload and browser
+        if: ${{ !cancelled() }}
+        run: |
+          set -e
+          rm -rf backend/dist frontend/dist
+          npm run dev > "$RUNNER_TEMP/dev.log" 2>&1 &
+          trap 'tail -40 "$RUNNER_TEMP/dev.log"; kill %1' EXIT
+          for i in $(seq 60); do curl -fsS http://localhost:5173/api/tasks && break; sleep 1; done
+          curl -fsS http://localhost:3000/api/tasks
+          mkdir -p "$RUNNER_TEMP/pw" && cd "$RUNNER_TEMP/pw" && npm init -y >/dev/null && npm i --silent playwright-core
+          cat > ui.cjs <<'JS'
+          const { chromium } = require('playwright-core');
+          const assert = require('node:assert/strict');
+          (async () => {
+            const browser = await chromium.launch({ channel: 'chrome' });
+            const page = await browser.newPage({ viewport: { width: 900, height: 500 } });
+            const problems = [];
+            page.on('pageerror', (e) => problems.push(String(e)));
+            page.on('console', (m) => ['error', 'warning'].includes(m.type()) && problems.push(m.text()));
+            await page.goto('http://localhost:5173');
+            await page.getByText('No tasks yet.').waitFor();
+            await page.getByLabel('New task').fill('Browser task');
+            await page.getByRole('button', { name: 'Add' }).click();
+            const box = page.getByRole('checkbox', { name: 'Browser task' });
+            await box.waitFor();
+            await box.click();
+            await page.waitForFunction(() => document.querySelector('input[type=checkbox]').checked);
+            await page.reload();
+            await box.waitFor();
+            assert.equal(await box.isChecked(), true);
+            const api = await (await fetch('http://localhost:3000/api/tasks')).json();
+            console.log('backend state', JSON.stringify(api));
+            assert.deepEqual(api.map(({ title, done }) => ({ title, done })), [{ title: 'Browser task', done: true }]);
+            await page.screenshot({ path: 'ui.png' });
+            console.log('browser problems', JSON.stringify(problems));
+            await browser.close();
+          })().catch((e) => { console.error(e); process.exit(1); });
+          JS
+          node ui.cjs
+          cd "$GITHUB_WORKSPACE"
+          sed -i 's/Task ${id} not found/Reloaded ${id}/' backend/src/tasks/tasks.service.ts
+          for i in $(seq 30); do
+            curl -s -X PATCH -H 'Content-Type: application/json' -d '{"done":true}' http://localhost:5173/api/tasks/x | grep -q Reloaded && echo "backend reloaded" && exit 0
+            sleep 1
+          done
+          echo "backend did not reload"; exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: out
-          path: ${{ runner.temp }}/out
+          path: ${{ runner.temp }}/pw/ui.png
           retention-days: 1
