@@ -51,6 +51,7 @@ jobs:
       - name: checks catch breakage
         if: ${{ !cancelled() }}
         run: |
+          set +e
           bad=0
           expect_fail() { # label, pattern, command
             out=$(bash -c "$3" 2>&1); code=$?
@@ -97,6 +98,7 @@ jobs:
             const browser = await chromium.launch({ channel: 'chrome' });
             const page = await browser.newPage({ viewport: { width: 900, height: 500 } });
             const problems = [];
+            page.on('response', (r) => r.status() >= 400 && problems.push(r.status() + ' ' + r.url()));
             page.on('pageerror', (e) => problems.push(String(e)));
             page.on('console', (m) => ['error', 'warning'].includes(m.type()) && problems.push(m.text()));
             await page.goto('http://localhost:5173');
@@ -114,7 +116,8 @@ jobs:
             console.log('backend state', JSON.stringify(api));
             assert.deepEqual(api.map(({ title, done }) => ({ title, done })), [{ title: 'Browser task', done: true }]);
             await page.screenshot({ path: 'ui.png' });
-            console.log('browser problems', JSON.stringify(problems));
+            assert.deepEqual(problems, []);
+            console.log('no browser problems');
             await browser.close();
           })().catch((e) => { console.error(e); process.exit(1); });
           JS
